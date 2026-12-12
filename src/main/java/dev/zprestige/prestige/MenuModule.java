@@ -13,7 +13,7 @@ public class MenuModule extends Module {
     public MenuModule() {
         dev.zprestige.prestige.ui.bridge.Bootstrap.pre(this);
         Object[] var10006 = new Object[]{null, null, 137970699205822L};
-        var10006[1] = 161;
+        var10006[1] = 165;
         var10006[0] = "Menu Key";
         this.menuKey = this.addKeybind(var10006);
         this.descriptionMode = this.addEnum(new Object[]{"Descriptions", "Mouse", new String[]{"Mouse", "Search Bar"}, 85198277421524L});
