@@ -21,8 +21,8 @@ public final class SettingsPage {
     public static StringBuilder hexBuf = new StringBuilder();
     // drag flags byte_180708A21 / 1807089AF / 1807089DC
     static boolean dragSV, dragHue, dragAlpha;
-    // key bind: dword_1804CCE84 (Windows VK code, default 0xA1 = right shift), listening byte_180708A08, hover byte_1807089AC
-    public static int menuKey = 0xA1;
+    // key bind: dword_1804CCE84 (Windows VK code, default 0xA5 = right alt), listening byte_180708A08, hover byte_1807089AC
+    public static int menuKey = 0xA5;
     public static boolean listening, keyHover;
     static float hoverA, listenA;      // dword_180745560 / dword_18074556C
 

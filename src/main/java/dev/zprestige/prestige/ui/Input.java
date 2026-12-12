@@ -37,8 +37,8 @@ public final class Input {
     // ------------------------------------------------------------------ extra public state / hooks
     /** byte_1806FD750: input enabled (ClickGUI visible). */
     public static boolean active = true;
-    /** dword_1804CCE84: menu key (VK), default 161 = RSHIFT. */
-    public static int menuKey = 161;
+    /** dword_1804CCE84: menu key (VK), default 165 = RALT (right alt). */
+    public static int menuKey = 165;
     /** byte_180708A08: next key press becomes the menu key (set by the Settings page pill). */
     public static boolean capturingMenuKey;
     /** GetKeyState(VK_CONTROL) < 0 (host should keep this up to date). */
