@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: ['arena/154cd483-tgkclient']
+    branches: ['arena/*']
   workflow_dispatch:
 
 permissions:

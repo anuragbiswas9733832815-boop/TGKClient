@@ -46,17 +46,27 @@ public final class EnginePlugin implements IMixinConfigPlugin {
     private TransformerManager manager;
     private String namespace = "named";
     private int expectedTargets;
+    private List<String> targetNames = List.of();
+    /** Set when the engine cannot run in this environment (foreign launcher / transform failure): anchors become no-ops. */
+    private volatile boolean disabled;
 
     @Override public void onLoad(String mixinPackage) {
         try {
             String forced = System.getProperty("prestige.engine.namespace");   // test override ("named" / "intermediary")
             if (forced != null) namespace = forced;
             else try { namespace = FabricLoader.getInstance().getMappingResolver().getCurrentRuntimeNamespace(); } catch (Throwable t) { namespace = "named"; }
+            if (!namespace.equals("named") && !namespace.equals("intermediary")) {
+                // e.g. a launcher running Mojang mappings: our remap=false anchors would not resolve at all
+                disabled = true;
+                System.out.println("[Engine] DISABLED - unsupported runtime namespace \"" + namespace + "\"; game hooks off");
+                return;
+            }
             boolean named = namespace.equals("named");
             ClassLoader loader = EnginePlugin.class.getClassLoader();
             byte[] tiny = named ? null : resource("prestige-engine/mappings.tiny");
             List<String> transformers = lines("prestige-engine/transformers.list");
-            expectedTargets = lines(named ? "prestige-engine/targets.named.list" : "prestige-engine/targets.intermediary.list").size();
+            targetNames = lines(named ? "prestige-engine/targets.named.list" : "prestige-engine/targets.intermediary.list");
+            expectedTargets = targetNames.size();
             manager = new TransformerManager(new ResourceClassProvider(loader, new HashSet<>(transformers)), tiny == null ? null : new ByteArrayInputStream(tiny));
             manager.setFailStrategy(FailStrategy.CANCEL);
             for (String name : transformers) manager.addTransformer(name);
@@ -64,8 +74,12 @@ public final class EnginePlugin implements IMixinConfigPlugin {
                 throw new IllegalStateException("Expected " + expectedTargets + " Minecraft targets, got " + manager.getTransformedClasses().size());
             EngineState.installed = true;
             System.out.println("[Engine] namespace=" + namespace + " REGISTERED=" + transformers.size() + " TARGETS=" + expectedTargets);
-        } catch (Exception e) {
-            throw new IllegalStateException("Unable to prepare the Prestige game hooks", e);
+        } catch (Throwable e) {
+            // Never abort the boot: a foreign launcher (Lunar Client etc.) may not tolerate this preparation.
+            disabled = true;
+            EngineState.installed = false;
+            System.out.println("[Engine] DISABLED - unable to prepare the game hooks: " + e);
+            e.printStackTrace(System.out);
         }
     }
 
@@ -143,48 +157,74 @@ public final class EnginePlugin implements IMixinConfigPlugin {
     }
 
     @Override public void preApply(String targetName, ClassNode target, String mixin, IMixinInfo info) {
-        if (!manager.getTransformedClasses().contains(targetName)) throw new IllegalStateException("Unexpected target: " + targetName);
-        if (!EngineState.transformed.add(targetName)) throw new IllegalStateException("Duplicate transformation: " + targetName);
-
-        // ClassTransform parses the bytes it is given; hand it a copy but let its output land in the LIVE Mixin node, so the method
-        // nodes Mixin (and MixinExtras) already reference stay valid.
-        ClassWriter writer = new ClassWriter(0);
-        target.accept(writer);
-        ClassNode[] liveTarget = {target};
-        manager.addRawTransformer(targetName, (engine, parsed) -> {
-            if (liveTarget[0] == null) return parsed;
-            if (!parsed.name.equals(liveTarget[0].name)) throw new IllegalStateException("Unexpected target for " + targetName);
-            ClassNode live = liveTarget[0];
-            liveTarget[0] = null;
-            return live;
-        });
-        try {
-            byte[] verified = manager.transform(targetName, writer.toByteArray(), true);
-            if (verified == null) throw new IllegalStateException("Transformation failed for " + targetName + "; see ClassTransform diagnostics");
-            // the transformed live node needs new max stack/locals: take them from the re-serialised class
-            ClassNode calculated = new ClassNode();
-            new ClassReader(verified).accept(calculated, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-            for (MethodNode method : target.methods) {
-                MethodNode sizing = calculated.methods.stream().filter(m -> m.name.equals(method.name) && m.desc.equals(method.desc)).findFirst().orElseThrow();
-                method.maxLocals = sizing.maxLocals;
-                method.maxStack = sizing.maxStack;
-            }
-        } finally {
-            liveTarget[0] = null;
+        if (disabled || manager == null) return;
+        if (!manager.getTransformedClasses().contains(targetName)) {
+            System.out.println("[Engine] SKIP (unexpected target for this namespace): " + targetName);
+            return;
         }
-        System.out.println("[Engine] TRANSFORMED=" + targetName);
+        if (!EngineState.transformed.add(targetName)) return;   // already done, not an error
+        try {
+            // ClassTransform parses the bytes it is given; hand it a copy but let its output land in the LIVE Mixin node, so the method
+            // nodes Mixin (and MixinExtras) already reference stay valid.
+            ClassWriter writer = new ClassWriter(0);
+            target.accept(writer);
+            ClassNode[] liveTarget = {target};
+            manager.addRawTransformer(targetName, (engine, parsed) -> {
+                if (liveTarget[0] == null) return parsed;
+                if (!parsed.name.equals(liveTarget[0].name)) throw new IllegalStateException("Unexpected target for " + targetName);
+                ClassNode live = liveTarget[0];
+                liveTarget[0] = null;
+                return live;
+            });
+            try {
+                byte[] verified = manager.transform(targetName, writer.toByteArray(), true);
+                if (verified == null) throw new IllegalStateException("Transformation failed for " + targetName + "; see ClassTransform diagnostics");
+                // the transformed live node needs new max stack/locals: take them from the re-serialised class
+                ClassNode calculated = new ClassNode();
+                new ClassReader(verified).accept(calculated, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                for (MethodNode method : target.methods) {
+                    MethodNode sizing = calculated.methods.stream().filter(m -> m.name.equals(method.name) && m.desc.equals(method.desc)).findFirst().orElseThrow();
+                    method.maxLocals = sizing.maxLocals;
+                    method.maxStack = sizing.maxStack;
+                }
+            } finally {
+                liveTarget[0] = null;
+            }
+            System.out.println("[Engine] TRANSFORMED=" + targetName);
+        } catch (Throwable t) {
+            // Foreign launchers (e.g. Lunar Client) ship patched/renamed bytecode ClassTransform cannot handle.
+            // Never abort the mixin apply: skip this class's hooks and let the game boot.
+            EngineState.transformed.remove(targetName);
+            System.out.println("[Engine] SKIP transform of " + targetName + " (" + mixin + "): " + t);
+            t.printStackTrace(System.out);
+        }
     }
 
     /** The anchor mixins for the runtime namespace (Yarn "N" set in the dev client, Intermediary "I" set in production). */
     @Override public List<String> getMixins() {
+        if (disabled) return List.of();
         String prefix = namespace.equals("named") ? "N" : "I";
+        ClassLoader loader = EnginePlugin.class.getClassLoader();
         List<String> out = new ArrayList<>();
-        for (int i = 0; i < expectedTargets; i++) out.add(String.format("%s%02d", prefix, i));
+        for (int i = 0; i < expectedTargets; i++) {
+            // Only register anchors whose target class actually exists in this runtime: a foreign launcher on
+            // different mappings would otherwise fail Mixin target resolution and kill the boot.
+            String resource = targetNames.get(i).replace('.', '/') + ".class";
+            if (loader.getResource(resource) == null) {
+                System.out.println("[Engine] SKIP anchor " + String.format("%s%02d", prefix, i) + " (target absent): " + targetNames.get(i));
+                continue;
+            }
+            out.add(String.format("%s%02d", prefix, i));
+        }
+        if (out.isEmpty()) {
+            disabled = true;
+            System.out.println("[Engine] DISABLED - no anchor targets present in this runtime; game hooks off");
+        }
         return out;
     }
 
     @Override public String getRefMapperConfig() { return null; }
-    @Override public boolean shouldApplyMixin(String target, String mixin) { return true; }
+    @Override public boolean shouldApplyMixin(String target, String mixin) { return !disabled; }
     @Override public void acceptTargets(Set<String> own, Set<String> other) {}
     @Override public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {}
 }
